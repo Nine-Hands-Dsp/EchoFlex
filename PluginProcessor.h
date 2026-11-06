@@ -6,7 +6,7 @@
 #include <vector>
 
 //==============================================================================
-// ECHOFLEX (Studio Wiga) — reproduction de la pedale Delay
+// ECHOFLEX (NINE HANDS | DSP) — reproduction de la pedale Delay
 // Voir README.md pour la documentation.
 //==============================================================================
 
