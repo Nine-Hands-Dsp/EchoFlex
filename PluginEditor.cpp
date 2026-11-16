@@ -1001,7 +1001,7 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     addHeader (menu, menuLnf.f, icoPedal, accent, "Echoflex", "Tape echo  v" + String (JucePlugin_VersionString));
     PopupMenu factory;
     for (int i = 0; i < P::getNumFactoryPresets(); ++i)
-        factory.addItem (100 + i, String (i + 1) + ". " + P::getFactoryPreset (i).name, true, proc.currentPreset.load() == i);
+        NineHandsMenu::addItem (factory, 100 + i, String (i + 1) + ". " + P::getFactoryPreset (i).name, NineHandsMenu::icoDot, true, proc.currentPreset.load() == i);
     menu.addSubMenu ("Factory presets", factory);
     PopupMenu load, save;
     for (int slot = 1; slot <= 9; ++slot)
@@ -1015,23 +1015,25 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     menu.addSeparator();
 
     const int src = roundToInt (raw ("timeSrc"));
-    PopupMenu timeMenu;
-    timeMenu.addItem (60, "DELAY knob (65 - 750 ms)", true, src == 0);
-    timeMenu.addItem (61, "Tap tempo (" + String (roundToInt (raw ("tapMs"))) + " ms) - click TAP", true, src == 1);
+    PopupMenu settings;
+    settings.addSectionHeader ("Delay time");
+    settings.addItem (60, "Delay knob (65 - 750 ms)", true, src == 0);
+    settings.addItem (61, "Tap tempo (" + String (roundToInt (raw ("tapMs"))) + " ms)", true, src == 1);
     PopupMenu sync;
     const auto names = P::syncNames();
     for (int i = 0; i < names.size(); ++i)
         sync.addItem (70 + i, names[i], true, src == 2 && roundToInt (raw ("syncDiv")) == i);
-    timeMenu.addSubMenu ("Sync to DAW tempo (click DELAY / SYNC)", sync, true, nullptr, src == 2);
-    menu.addSubMenu ("Delay time", timeMenu);
-
-    PopupMenu settings;
+    settings.addSubMenu ("Sync tempo to host (Delay/Sync)", sync, true, nullptr, src == 2);
+    settings.addSeparator();
+    settings.addSectionHeader ("Bypass mode");
     settings.addItem (40, "True relay bypass",       true, raw ("bypassMode") < 0.5f);
     settings.addItem (41, "Trails bypass",           true, raw ("bypassMode") > 0.5f);
     settings.addSeparator();
+    settings.addSectionHeader ("Mode");
     settings.addItem (42, "Dry + echo",              true, raw ("mix") < 0.5f);
     settings.addItem (43, "100% wet (kill dry)",     true, raw ("mix") > 0.5f);
     settings.addSeparator();
+    settings.addSectionHeader ("Output type");
     settings.addItem (44, "Mono",    true, raw ("channels") < 0.5f);
     settings.addItem (45, "Stereo",                  true, raw ("channels") > 0.5f);
     menu.addSubMenu ("Settings", settings);
@@ -1039,15 +1041,11 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
 
     PopupMenu midi;
     midi.addSectionHeader ("MIDI Learn");
-    for (int i = 0; i < P::numLearn; ++i)
-        midi.addItem (1000 + i, "Learn: " + String (P::learnInfo (i).name) + "  (" + ccText (i) + ")", true, lt == i);
+    for (int i : { 0, 1, 2, 3, 4, 5, 8, 7, 6 })
+        NineHandsMenu::addItem (midi, 1000 + i, "Learn: " + String (P::learnInfo (i).name) + " (" + ccText (i) + ")", (i == 6 || i == 7) ? NineHandsMenu::icoSwitch : NineHandsMenu::icoMidi, true, lt == i);
     midi.addSeparator();
     midi.addItem (1100, "Cancel MIDI learn", lt >= 0);
     midi.addItem (1101, "Clear all MIDI assignments");
-    midi.addSeparator();
-    NineHandsWindow::addMidiFootswitchMode (midi, ! proc.midiFsMomentary.load());
-    midi.addSeparator();
-    NineHandsWindow::addProgramChangeInfo (midi);
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
