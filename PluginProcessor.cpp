@@ -105,8 +105,8 @@ const EchoflexAudioProcessor::LearnInfo& EchoflexAudioProcessor::learnInfo (int 
         { "ccAge",        "Age amount",        ccAge,        kindKnob   },
         { "ccAgeOn",      "Age on/off",        ccAgeOn,      kindToggle },
         { "ccTap",        "Tap",               ccTap,        kindPress  },
-        { "ccFoot",       "Footswitch",        ccFootswitch, kindToggle },
-        { "ccFootToggle", "Footswitch toggle", ccFootToggle, kindPress  },
+        { "ccFoot",       "Bypass",            ccFootswitch, kindToggle },
+        { "ccFootToggle", "Bypass toggle",     ccFootToggle, kindPress  },
         { "ccSync",       "Sync",              ccSync,       kindToggle },
     };
     return table[juce::jlimit (0, numLearn - 1, index)];
@@ -349,7 +349,7 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
                     case lAge:     setParamFromAudio ("age",     knobValue); currentPreset = -1; break;
                     case lAgeOn:   setParamFromAudio ("ageOn",  v >= 64 ? 1.0f : 0.0f); break;
                     case lFoot:
-                        if (! midiFsMomentary.load (std::memory_order_relaxed)) setParamFromAudio ("active", v >= 64 ? 1.0f : 0.0f);   // latching
+                        if (true) setParamFromAudio ("active", v >= 64 ? 1.0f : 0.0f);   // latching
                         else if (v >= 64 && prevFootValue < 64) setParamFromAudio ("active", queuedOrCurrent ("active", pActive) > 0.5f ? 0.0f : 1.0f);
                         prevFootValue = v;
                         break;
@@ -369,16 +369,6 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
 
             lastMidiCC    = cc;
             lastMidiValue = v;
-            ++midiCounter;
-        }
-        else if (m.isProgramChange())
-        {
-            const int prog = m.getProgramChangeNumber();
-            if (prog < getNumFactoryPresets())
-                pendingPreset.store (prog);      // applique par le timer (thread de messages)
-
-            lastMidiProgram = prog;
-            lastMidiCC      = -2; // indique un Program Change
             ++midiCounter;
         }
     }
