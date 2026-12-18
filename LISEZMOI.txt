@@ -1,0 +1,22 @@
+Echoflex 2.2.0 (NINE HANDS | DSP) - compilation locale
+====================================================
+
+Ce dossier contient tout le code et les images du plugin. Rien n'est telecharge depuis le depot Echoflex.
+
+Il faut sur le PC (une seule fois) :
+  1. Visual Studio 2022 (Community suffit), charge de travail "Developpement Desktop en C++".
+  2. CMake 3.22 ou plus recent, ajoute au PATH.
+  3. JUCE 8.0.15 :
+       - soit Git installe : JUCE est telecharge automatiquement au premier build (depot public juce-framework/JUCE) ;
+       - soit le dossier de JUCE 8.0.15 copie ici sous le nom "JUCE" (ou la variable d'environnement JUCE_DIR).
+
+Compiler :
+  - double-clic sur build_windows.bat (lance en administrateur) : le VST3 est installe dans
+    C:\Program Files\Common Files\VST3\Echoflex.vst3
+  - ou dans une invite de commandes :  build_windows.bat "D:\Mes VST3"
+    pour l'installer dans le dossier de son choix.
+
+Avec NineHands Compilateur : ajouter ce dossier comme projet (il contient CMakeLists.txt a la racine ;
+cible a compiler : Echoflex_VST3, configuration Release ; resultat : build\Echoflex_artefacts\Release\VST3\Echoflex.vst3).
+
+Le premier build prend quelques minutes (JUCE), les suivants sont beaucoup plus rapides.
