@@ -1,6 +1,5 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
-#include "WigaWindowSize.h"
 
 using namespace juce;
 
@@ -11,6 +10,7 @@ namespace
     constexpr int   knobFrames = 128;
 
     const Colour amber  (0xffffa02a);
+    const Colour accent (0xffff4a36);                           // rouge de la LED : en-tetes de menu
     const Colour pillBg (0xcd060608);                           // pilule : noir 80 %
     const Colour pillLine (0xff787c82);
 
@@ -246,7 +246,9 @@ EchoflexAudioProcessorEditor::EchoflexAudioProcessorEditor (EchoflexAudioProcess
     for (int i = 0; i < numValueIds; ++i) lastValues[i] = proc.apvts.getRawParameterValue (valueIds[i])->load();
     lastMidiCount = proc.midiCounter.load();
     lastTapCount  = proc.tapCounter.load();
-    lastPresetSerial = proc.presetSerial.load();
+    lastPresetCounter = proc.presetCounter.load();
+    lastPreset = buildPresetLine();
+    lastStatus = buildStatusLine();
     ledLevel = proc.apvts.getRawParameterValue ("active")->load() > 0.5f ? 1.0f : 0.0f;
 
     // Taille par defaut = taille minimale (impossible de reduire en dessous), proportions bloquees
@@ -338,16 +340,20 @@ void EchoflexAudioProcessorEditor::stepSyncDivision (int delta)
 
 void EchoflexAudioProcessorEditor::stepPreset (int delta)
 {
-    const int n = EchoflexAudioProcessor::getNumFactoryPresets();
-    int cp = proc.currentPreset.load();
-    if (cp < 0) cp = proc.basePreset.load();               // preset modifie : on part de celui qui a ete charge
-    if (cp < 0 || cp >= n) cp = delta > 0 ? -1 : 0;        // preset utilisateur : on repart des presets d'usine
-    proc.applyFactoryPreset ((cp + delta + n) % n);
+    userPresets.step (delta, proc.currentPreset.load(), EchoflexAudioProcessor::getNumFactoryPresets(), [this] (int i) { proc.applyFactoryPreset (i); });
 }
 
 void EchoflexAudioProcessorEditor::showStatus()
 {
     statusUntil = Time::getMillisecondCounterHiRes() + 2500.0;
+}
+
+// message bref a la place du nom du preset
+void EchoflexAudioProcessorEditor::say (const String& text)
+{
+    learnMsg = text;
+    learnMsgUntil = statusUntil = Time::getMillisecondCounterHiRes() + 1800.0;
+    lastPresetCounter = proc.presetCounter.load();
 }
 
 int EchoflexAudioProcessorEditor::sizeHeight (int idx)
@@ -472,14 +478,8 @@ String EchoflexAudioProcessorEditor::buildStatusLine() const
 
 String EchoflexAudioProcessorEditor::buildPresetLine() const
 {
-    const int cp = proc.currentPreset.load();
-    const int bp = cp >= 0 ? cp : proc.basePreset.load();   // preset modifie : son nom suivi d'une etoile
-    String s;
-    if (bp >= 0 && bp < EchoflexAudioProcessor::getNumFactoryPresets())
-        s << "P" << (bp + 1) << "  " << EchoflexAudioProcessor::getFactoryPreset (bp).name;
-    else if (bp > 100) s << "User " << (bp - 100);
-    else               s << "Preset";
-    if (cp < 0) s << " *";
+    String s = proc.presets.line (proc.currentPreset.load(), EchoflexAudioProcessor::getNumFactoryPresets(),
+                                  [] (int i) { return "P" + String (i + 1) + "  " + EchoflexAudioProcessor::getFactoryPreset (i).name; });
     return s;
 }
 
@@ -529,6 +529,7 @@ void EchoflexAudioProcessorEditor::timerCallback()
         if (pc != glowPc) setGlowPercent (pc);
     }
     hostLock.track (*this);
+    sizeKeeper.tick (*this, getHeight(), [this] { return sizeHeight (NineHandsWindow::openIndex (JucePlugin_Name, proc.uiSizeIdx.load(), numSizes)); }, [this] (int h) { setScaledHeight (h); });
 
     if (resizeSettle > 0 && --resizeSettle == 0) rebuildCaches();
     else if (resizeSettle == 0 && now - lastScaleCheckMs > 250.0)
@@ -551,23 +552,18 @@ void EchoflexAudioProcessorEditor::timerCallback()
     // --- Ligne d'etat : le dernier reglage qui bouge (un seul a la fois ; un preset ne l'affiche pas)
     {
         int changed = -1, numChanged = 0;
-        const int serial = proc.presetSerial.load();
-        const bool presetLoaded = serial != lastPresetSerial;
-        lastPresetSerial = serial;
         for (int i = 0; i < numValueIds; ++i)
         {
             const float v = proc.apvts.getRawParameterValue (valueIds[i])->load();
             if (std::abs (v - lastValues[i]) > 1.0e-4f) { lastValues[i] = v; changed = i; ++numChanged; }
         }
-        if (presetLoaded)
+        const int pcount = proc.presetCounter.load();
+        if (pcount != lastPresetCounter) { lastPresetCounter = pcount; numChanged = 0; statusUntil = learnMsgUntil = 0.0; }       // preset charge : son nom tout de suite
+        if (numChanged == 1 || (numChanged == 2 && changed == 7))   // SYNC : division + potard
         {
-            // changement de preset : le nom tout de suite, ni ligne d'etat ni etoile
-            numChanged = 0;
-            statusUntil = 0.0; statusAlpha = 0.0f; presetAlpha = 1.0f;
+            lastChanged = changed; showStatus(); learnMsgUntil = 0.0;
         }
-        else if (numChanged > 0 && changed != 5 && proc.currentPreset.load() >= 0)
-            proc.currentPreset = -1;                                          // reglage modifie (automation comprise) : etoile
-        if (numChanged == 1 || (numChanged == 2 && changed == 7)) { lastChanged = changed; showStatus(); }   // SYNC : division + potard
+        if (numChanged > 1 || (numChanged == 1 && changed != 5)) proc.currentPreset = NineHandsPresets::editedIndex;       // reglage du preset : son nom reste affiche, suivi de « * »
         if (sustain.isMouseButtonDown()) { lastChanged = 1; showStatus(); }
         if (delay.isMouseButtonDown())   { lastChanged = 0; showStatus(); }
         if (volume.isMouseButtonDown() && ! volume.isHolding()) { lastChanged = volumeOnAge ? 3 : 2; showStatus(); }
@@ -591,18 +587,6 @@ void EchoflexAudioProcessorEditor::timerCallback()
     const int tc = proc.tapCounter.load();
     if (tc != lastTapCount) { lastTapCount = tc; tapFlash = 1.0f; lastChanged = 8; showStatus(); }
     tapFlash = jmax (0.0f, tapFlash - (float) dt * 5.0f);
-
-    // ligne d'etat : remplace le nom tout de suite (jamais les deux textes a la fois), s'efface 2,5 s apres
-    // le dernier reglage (~0,3 s), puis le nom du preset revient (~0,12 s). Fondus bornes sur leur cible.
-    if (now < statusUntil)
-    {
-        statusAlpha = 1.0f;
-        presetAlpha = 0.0f;
-    }
-    else if (statusAlpha > 0.0f)
-        statusAlpha = jmax (0.0f, statusAlpha - (float) dt / 0.30f);
-    else
-        presetAlpha = jmin (1.0f, presetAlpha + (float) dt / 0.12f);
 
     // --- LED AGE (ambre) : allumee si AGE actif, clignote pendant le reglage, se remplit pendant l'appui long
     blinkPhase += dt;
@@ -670,12 +654,12 @@ void EchoflexAudioProcessorEditor::timerCallback()
     }
 
     const auto st = buildStatusLine(), pl = buildPresetLine();
+    statusAlpha = now < statusUntil && st.isNotEmpty() ? 1.0f : 0.0f;       // la ligne d'etat remplace le nom du preset (sans fondu, jamais d'ecran vide) ; les fleches restent
     const bool textChanged = st != lastStatus || pl != lastPreset;
     lastStatus = st; lastPreset = pl;
-    if (std::abs (statusAlpha - drawnStatus) > 0.003f || std::abs (presetAlpha - drawnPresetA) > 0.003f
-        || textChanged || hoverZone != drawnHover || midiFlash > 0)
+    if (std::abs (statusAlpha - drawnStatus) > 0.003f || textChanged || hoverZone != drawnHover || midiFlash > 0)
     {
-        drawnStatus = statusAlpha; drawnPresetA = presetAlpha; drawnHover = hoverZone;
+        drawnStatus = statusAlpha; drawnHover = hoverZone;
         askRepaint (scaled (layout::presetRect.expanded (3.0f)));
     }
 }
@@ -714,37 +698,30 @@ void EchoflexAudioProcessorEditor::drawPresetBar (Graphics& g)
     Graphics::ScopedSaveState save (g);
     const auto r = layout::presetRect;
     const float rad = r.getHeight() * 0.5f;
+    const bool status = statusAlpha > 0.0f;                    // la ligne d'etat remplace le nom du preset entre les fleches
     const bool ageEdit = proc.ageEdit.load();
 
     g.setColour (pillBg);
     g.fillRoundedRectangle (r, rad);
-    const Colour line = (ageEdit && statusAlpha > 0.0f) ? amber.withAlpha (0.75f)
-                                                         : pillLine.withAlpha (hoverZone != 0 && statusAlpha <= 0.0f ? 0.80f : 0.47f);
+    const Colour line = (ageEdit && status) ? amber.withAlpha (0.75f) : pillLine.withAlpha (hoverZone != 0 ? 0.80f : 0.47f);
     g.setColour (line);
     g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.0f);
 
     g.setFont (Font (FontOptions (medFace).withPointHeight (23.0f)));
-    if (statusAlpha > 0.003f)               // ligne d'etat seule
+    const float aw = 34.0f, t = 5.5f;
+    auto arrow = [&] (float ax, bool left, bool hot)
     {
-        g.setColour ((ageEdit ? Colour (0xffffd9a0) : Colour (232, 232, 236)).withAlpha (statusAlpha));
-        g.drawFittedText (lastStatus, r.reduced (rad, 0.0f).toNearestInt(), Justification::centred, 1, 0.6f);
-    }
-    else if (presetAlpha > 0.003f)          // barre de presets seule
-    {
-        const float pa = presetAlpha, aw = 34.0f, t = 5.5f;
-        auto arrow = [&] (float ax, bool left, bool hot)
-        {
-            Path p; const float cy = r.getCentreY();
-            if (left) p.addTriangle (ax + t * 0.8f, cy - t, ax + t * 0.8f, cy + t, ax - t * 0.8f, cy);
-            else      p.addTriangle (ax - t * 0.8f, cy - t, ax - t * 0.8f, cy + t, ax + t * 0.8f, cy);
-            g.setColour ((hot ? Colours::white : Colours::white.withAlpha (0.60f)).withMultipliedAlpha (pa));
-            g.fillPath (p);
-        };
-        arrow (r.getX() + aw * 0.5f, true, hoverZone == 1);
-        arrow (r.getRight() - aw * 0.5f, false, hoverZone == 3);
-        g.setColour ((midiFlash > 0 ? Colour (0xffff8a70) : Colour (232, 232, 236)).withAlpha ((hoverZone == 2 ? 1.0f : 0.92f) * pa));
-        g.drawFittedText (lastPreset, r.reduced (aw, 0.0f).toNearestInt(), Justification::centred, 1, 0.6f);
-    }
+        Path p; const float cy = r.getCentreY();
+        if (left) p.addTriangle (ax + t * 0.8f, cy - t, ax + t * 0.8f, cy + t, ax - t * 0.8f, cy);
+        else      p.addTriangle (ax - t * 0.8f, cy - t, ax - t * 0.8f, cy + t, ax + t * 0.8f, cy);
+        g.setColour (hot ? Colours::white : Colours::white.withAlpha (0.60f));
+        g.fillPath (p);
+    };
+    arrow (r.getX() + aw * 0.5f, true, hoverZone == 1);
+    arrow (r.getRight() - aw * 0.5f, false, hoverZone == 3);
+    const Colour ink (232, 232, 236);
+    g.setColour (status ? (ageEdit ? Colour (0xffffd9a0) : ink) : (midiFlash > 0 ? Colour (0xffff8a70) : ink).withAlpha (hoverZone == 2 ? 1.0f : 0.92f));
+    g.drawFittedText (status ? lastStatus : lastPreset, r.reduced (aw, 0.0f).toNearestInt(), Justification::centred, 1, 0.6f);
 }
 
 //==============================================================================
@@ -856,16 +833,8 @@ void EchoflexAudioProcessorEditor::mouseExit (const MouseEvent&) { hoverZone = 0
 void EchoflexAudioProcessorEditor::mouseDown (const MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu(); return; }
-    const int zone = presetZoneAt (e.position / unitScale());
-    if (zone != 0 && (statusAlpha > 0.0f || presetAlpha < 1.0f))
-    {
-        // un clic pendant la ligne d'etat fait revenir la barre de presets
-        statusUntil = 0.0; statusAlpha = 0.0f; presetAlpha = 1.0f;
-        lastPreset = buildPresetLine();
-        askRepaint (scaled (layout::presetRect.expanded (3.0f)));
-        return;
-    }
-    switch (zone)
+    if (layout::presetRect.contains (e.position / unitScale())) statusUntil = learnMsgUntil = 0.0;       // la ligne d'etat ne bloque pas les clics
+    switch (presetZoneAt (e.position / unitScale()))
     {
         case 1: stepPreset (-1); break;
         case 2: showPresetMenu(); break;
@@ -880,29 +849,19 @@ void EchoflexAudioProcessorEditor::mouseDown (const MouseEvent& e)
 void EchoflexAudioProcessorEditor::showPresetMenu()
 {
     PopupMenu m;
+    m.setLookAndFeel (&menuLnf);
+    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoPreset, accent, "Presets", buildPresetLine());
     m.addSectionHeader ("Factory Presets");
     for (int i = 0; i < EchoflexAudioProcessor::getNumFactoryPresets(); ++i)
-        m.addItem (100 + i, String (i + 1) + ". " + EchoflexAudioProcessor::getFactoryPreset (i).name, true, proc.currentPreset.load() == i);
+        NineHandsMenu::addItem (m, 100 + i, String (i + 1) + ". " + EchoflexAudioProcessor::getFactoryPreset (i).name, NineHandsMenu::icoDot, true, proc.currentPreset.load() == i);
     m.addSeparator();
-    PopupMenu load, save;
-    for (int slot = 1; slot <= 9; ++slot)
-    {
-        const bool exists = proc.hasUserPreset (slot);
-        load.addItem (200 + slot, "User " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
-        save.addItem (300 + slot, "User " + String (slot) + (exists ? "  (overwrite)" : ""));
-    }
-    m.addSubMenu ("Load User Preset", load);
-    m.addSubMenu ("Save User Preset", save);
-
-    m.setLookAndFeel (&menuLnf);
-    m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (scaled (layout::presetRect))),
+    userPresets.add (m, proc.currentPreset.load());
+    m.showMenuAsync (NineHandsWindow::centredOn (m, menuLnf, localAreaToGlobal (scaled (layout::presetRect))),
         [safe = Component::SafePointer<EchoflexAudioProcessorEditor> (this)] (int r)
         {
-            if (safe == nullptr || r == 0) return;
+            if (safe == nullptr || r == 0 || safe->userPresets.handle (r)) return;
             auto& pr = safe->proc;
             if      (r >= 100 && r < 200) pr.applyFactoryPreset (r - 100);
-            else if (r > 200 && r < 300)  pr.loadUserPreset (r - 200);
-            else if (r > 300 && r < 400)  pr.saveUserPreset (r - 300);
         });
 }
 
@@ -911,7 +870,7 @@ void EchoflexAudioProcessorEditor::showSyncMenu()
     auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
     const int src = roundToInt (raw ("timeSrc"));
     PopupMenu m;
-    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoSettings, Colour (0xff36e05a), "Sync", "Delay locked to the host tempo");
+    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoSettings, Colour (0xff36e05a), "Sync", "Delay Locked To The Host Tempo");
     addLearnItems (m, { EchoflexAudioProcessor::lSync });
     m.addSectionHeader ("Sync To Host Tempo");
     m.addItem (1, "Sync On", true, src == 2);
@@ -954,18 +913,15 @@ bool EchoflexAudioProcessorEditor::handleLearnResult (int r)
     {
         proc.learnTarget.store (-1);
         proc.clearMidiMap();
-        learnMsg = String (CharPointer_UTF8 ("MIDI \xc2\xb7 All Assignments Cleared"));
-        learnMsgUntil = Time::getMillisecondCounterHiRes() + 2000.0;
+        say (String (CharPointer_UTF8 ("MIDI \xc2\xb7 All Assignments Cleared")));
     }
     else if (r >= 1200 && r < 1200 + P::numLearn)
     {
         proc.ccNum[r - 1200].store (-1);
-        learnMsg = String (P::learnInfo (r - 1200).name) + " = " + ccLabel (-1);
-        learnMsgUntil = Time::getMillisecondCounterHiRes() + 2000.0;
+        say (String (P::learnInfo (r - 1200).name) + " = " + ccLabel (-1));
     }
     else
         return false;
-    showStatus();
     return true;
 }
 
@@ -997,7 +953,6 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
     auto ccText = [this] (int i) { const int cc = proc.ccNum[i].load(); return cc >= 0 ? "CC " + String (cc) : String ("Not Assigned"); };
     const int lt = proc.learnTarget.load();
-    const Colour accent (0xffff4a36);
     PopupMenu menu;
     menu.setLookAndFeel (&menuLnf);
     if (learnIdx >= 0)
@@ -1012,20 +967,12 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
         return menu;
     }
 
-    addHeader (menu, menuLnf.f, icoPedal, accent, "Echoflex", "Tape echo  v" + String (JucePlugin_VersionString));
+    addHeader (menu, menuLnf.f, icoPedal, accent, "Echoflex", "Tape Echo  v" + String (JucePlugin_VersionString));
     PopupMenu factory;
     for (int i = 0; i < P::getNumFactoryPresets(); ++i)
         NineHandsMenu::addItem (factory, 100 + i, String (i + 1) + ". " + P::getFactoryPreset (i).name, NineHandsMenu::icoDot, true, proc.currentPreset.load() == i);
     menu.addSubMenu ("Factory Presets", factory);
-    PopupMenu load, save;
-    for (int slot = 1; slot <= 9; ++slot)
-    {
-        const bool exists = proc.hasUserPreset (slot);
-        load.addItem (200 + slot, "User " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
-        save.addItem (300 + slot, "User " + String (slot) + (exists ? "  (overwrite)" : ""));
-    }
-    menu.addSubMenu ("Load User Preset", load);
-    menu.addSubMenu ("Save User Preset", save);
+    userPresets.add (menu, proc.currentPreset.load());
     menu.addSeparator();
 
     const int src = roundToInt (raw ("timeSrc"));
@@ -1087,9 +1034,7 @@ void EchoflexAudioProcessorEditor::showContextMenu (Array<int> learnItems)
             if (const int pc = NineHandsWindow::handleGlow (r, JucePlugin_Name))
             {
                 ed.setGlowPercent (pc);
-                ed.learnMsg = "Glow  " + String (pc) + " %";
-                ed.learnMsgUntil = Time::getMillisecondCounterHiRes() + 1500.0;
-                ed.showStatus();
+                ed.say ("Glow  " + String (pc) + " %");
                 return;
             }
             if      (r == NineHandsWindow::idLatch)     ed.proc.midiFsMomentary = false;
@@ -1106,7 +1051,5 @@ void EchoflexAudioProcessorEditor::showContextMenu (Array<int> learnItems)
                 ed.setParamValue ("timeSrc", 2.0f);
             }
             else if (r >= 100 && r < 200) ed.proc.applyFactoryPreset (r - 100);
-            else if (r > 200 && r < 300)  ed.proc.loadUserPreset (r - 200);
-            else if (r > 300 && r < 400)  ed.proc.saveUserPreset (r - 300);
         });
 }

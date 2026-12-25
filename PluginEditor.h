@@ -139,6 +139,7 @@ private:
     void toggleSync();
     void stepSyncDivision (int delta);
     void stepPreset (int delta);
+    void say (const juce::String&);                         // message bref a la place du nom du preset
 
 public:
     juce::PopupMenu buildContextMenu (int learnIdx = -1);   // menu clic droit (aussi pour l'outil de controle des menus)
@@ -164,6 +165,8 @@ private:
     RightClickForwarder rightClickFwd;
     NineHandsMenu::MenuLnf menuLnf;        // menus clic droit au design d'Octopus
     NineHandsWindow::HostLock hostLock;    // fenetre du DAW : jamais sous 60 %, jamais au-dela de 150 %
+    NineHandsWindow::SizeKeeper sizeKeeper;
+    NineHandsPresets::Menus userPresets { proc.presets, *this, [this] (const juce::String& s) { say (s); } };
 
     // images d'origine et caches a la taille de l'ecran (reconstruits par le timer seulement)
     juce::Image background, bgScaled;
@@ -199,8 +202,7 @@ private:
     juce::Random rng;
 
     // barre de presets et ligne d'etat : meme pilule ; la ligne d'etat remplace les presets le temps d'un reglage
-    float statusAlpha = 0.0f, presetAlpha = 1.0f, drawnStatus = -1.0f, drawnPresetA = -1.0f;
-    int lastPresetSerial = 0;
+    float statusAlpha = 0.0f, drawnStatus = -1.0f;
     double statusUntil = 0.0;
     juce::String lastStatus, lastPreset;
     int lastChanged = -1;
@@ -208,6 +210,7 @@ private:
     int lastMidiCount = 0, midiFlash = 0;
     int hoverZone = 0, drawnHover = -1;
     juce::String learnMsg;
+    int lastPresetCounter = 0;
     double learnMsgUntil = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EchoflexAudioProcessorEditor)
