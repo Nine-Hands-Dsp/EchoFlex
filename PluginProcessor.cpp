@@ -680,14 +680,14 @@ void EchoflexAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("midiFsMomentary", midiFsMomentary.load(), nullptr);
     for (int i = 0; i < numLearn; ++i)                 // assignations MIDI Learn
         state.setProperty (learnInfo (i).key, ccNum[i].load(), nullptr);
-    if (auto xml = state.createXml())
-        copyXmlToBinary (*xml, destData);
+    if (auto xml = state.createXml()) { ownSize.save (*xml); copyXmlToBinary (*xml, destData); }
 }
 
 void EchoflexAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
+        ownSize.load (*xml);
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto state = juce::ValueTree::fromXml (*xml);
