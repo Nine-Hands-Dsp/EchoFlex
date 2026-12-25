@@ -7,10 +7,8 @@
 #include "NineHandsWindow.h"
 
 //==============================================================================
-// POTARD Echoflex : filmstrip de 128 positions rendue d'apres la photo (lumiere fixe en haut a gauche).
-// Flou de mouvement : la couronne et le centre tournent ensemble, a la meme vitesse ; quand on tourne vite,
-// on passe en fondu de la bande nette a la bande floue (15 decalages de phase) puis a la bande totalement
-// floue (16 decalages sur un cran) : jamais d'effet stroboscopique.
+// POTARD Echoflex : filmstrip de 128 positions rendue d'apres la photo (lumiere fixe en haut a gauche) :
+// marqueur, chapeau, couronne et ombre tournent ensemble, au meme angle, toujours nets (aucun flou de mouvement).
 //==============================================================================
 class EchoKnob : public juce::Slider
 {
@@ -19,9 +17,7 @@ public:
     void paint (juce::Graphics&) override;
     bool hitTest (int x, int y) override;
 
-    const juce::Image* strips[3] = { nullptr, nullptr, nullptr };   // nette, floue, totalement floue (caches de l'editeur)
-    float blur = 0.0f, drawnBlur = 0.0f;                             // 0 = net ... 1 = flou ... 1,6 = flou total
-    float lastPos = -1.0f;
+    const juce::Image* strip = nullptr;      // filmstrip a la taille de l'ecran (cache de l'editeur)
 };
 
 // VOLUME = potard poussoir (comme la pedale) : clic = AGE on/off, maintenu 2 s = reglage AGE
@@ -171,10 +167,11 @@ private:
 
     // images d'origine et caches a la taille de l'ecran (reconstruits par le timer seulement)
     juce::Image background, bgScaled;
-    juce::Image strip[3], stripS[3];
+    juce::Image strip, stripS;
     juce::Image glow[3], glowS[3], lens[3];
     int cacheW = 0, cacheH = 0;
     float cacheScale = 0.0f, forcedScale = 0.0f;
+    float paintScale = 0.0f;               // echelle physique relevee dans paint() (lecture seule ; le timer reconstruit)
     int resizeSettle = 0;
 
     // anti-gel v2 : suivi de la fenetre hote, de l'echelle et des redessins
@@ -202,7 +199,8 @@ private:
     juce::Random rng;
 
     // barre de presets et ligne d'etat : meme pilule ; la ligne d'etat remplace les presets le temps d'un reglage
-    float statusAlpha = 0.0f, drawnStatus = -1.0f;
+    float statusAlpha = 0.0f, presetAlpha = 1.0f, drawnStatus = -1.0f, drawnPresetA = -1.0f;
+    int lastPresetSerial = 0;
     double statusUntil = 0.0;
     juce::String lastStatus, lastPreset;
     int lastChanged = -1;

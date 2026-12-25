@@ -37,7 +37,7 @@ float EchoflexAudioProcessor::knobToMs (float knob)
 
 juce::StringArray EchoflexAudioProcessor::syncNames()
 {
-    return { "1/2", "1/4 dotted", "1/4", "1/4 triplet", "1/8 dotted", "1/8", "1/8 triplet", "1/16" };
+    return { "1/2", "1/4 Dotted", "1/4", "1/4 Triplet", "1/8 Dotted", "1/8", "1/8 Triplet", "1/16" };
 }
 
 // divisions rangees de la plus courte a la plus longue (sens du potard DELAY)
@@ -102,11 +102,11 @@ const EchoflexAudioProcessor::LearnInfo& EchoflexAudioProcessor::learnInfo (int 
         { "ccDelay",      "Delay",             ccDelay,      kindKnob   },
         { "ccSustain",    "Sustain",           ccSustain,    kindKnob   },
         { "ccVolume",     "Volume",            ccVolume,     kindKnob   },
-        { "ccAge",        "Age amount",        ccAge,        kindKnob   },
-        { "ccAgeOn",      "Age on/off",        ccAgeOn,      kindToggle },
+        { "ccAge",        "Age Amount",        ccAge,        kindKnob   },
+        { "ccAgeOn",      "Age On/Off",        ccAgeOn,      kindToggle },
         { "ccTap",        "Tap",               ccTap,        kindPress  },
         { "ccFoot",       "Bypass",            ccFootswitch, kindToggle },
-        { "ccFootToggle", "Bypass toggle",     ccFootToggle, kindPress  },
+        { "ccFootToggle", "Bypass Toggle",     ccFootToggle, kindPress  },
         { "ccSync",       "Sync",              ccSync,       kindToggle },
     };
     return table[juce::jlimit (0, numLearn - 1, index)];
@@ -115,7 +115,10 @@ const EchoflexAudioProcessor::LearnInfo& EchoflexAudioProcessor::learnInfo (int 
 void EchoflexAudioProcessor::clearMidiMap()
 {
     for (int i = 0; i < numLearn; ++i)
+    {
         ccNum[i].store (-1);
+        ccLo[i] = 127; ccHi[i] = 0;
+    }
 }
 
 EchoflexAudioProcessor::~EchoflexAudioProcessor()
@@ -146,13 +149,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout EchoflexAudioProcessor::crea
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { "ageOn", 1 },  "Age On", false));
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { "active", 1 }, "Footswitch", true));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "bypassMode", 1 }, "Bypass",
-                                                         StringArray { "True bypass", "Trails" }, 0));
+                                                         StringArray { "True Bypass", "Trails" }, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "mix", 1 }, "Mix",
                                                          StringArray { "Dry + Echo", "100% Wet" }, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "channels", 1 }, "Channels",
-                                                         StringArray { "Mono", "Stereo" }, 0));
+                                                         StringArray { "Mono", "Stereo", "Split (Dry L / Wet R)" }, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "timeSrc", 1 }, "Time Source",
-                                                         StringArray { "Knob", "Tap", "Host sync" }, 0));
+                                                         StringArray { "Knob", "Tap", "Host Sync" }, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "syncDiv", 1 }, "Sync Division",
                                                          syncNames(), 2));
     p.push_back (std::make_unique<AudioParameterFloat> (
@@ -194,6 +197,7 @@ void EchoflexAudioProcessor::prepareToPlay (double sampleRate, int)
     smDelaySamp = computeTargetMs() * (float) sr / 1000.0f;
     smActive = smInGate = pActive->load() > 0.5f ? 1.0f : 0.0f;
     smDry    = pWet->load() > 0.5f ? 0.0f : 1.0f;
+    smLoop   = (pActive->load() > 0.5f || pTrails->load() > 0.5f) ? 1.0f : 0.0f;
     smVol    = 0.0f;
     smFb     = 0.0f;
     smAge    = pAgeOn->load() > 0.5f ? pAge->load() / 10.0f : 0.0f;
@@ -315,7 +319,6 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
         {
             const int cc = m.getControllerNumber();
             const int v  = m.getControllerValue();
-            const float knobValue = (float) v / 127.0f * 10.0f;
 
             // MIDI Learn : le premier CC recu est affecte a la commande visee (il n'agit pas sur le son)
             const int lt = learnTarget.load();
@@ -325,6 +328,7 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
                     if (i != lt && ccNum[i].load() == cc)
                         ccNum[i].store (-1);
                 ccNum[lt].store (cc);
+                ccLo[lt] = 127; ccHi[lt] = 0;
                 lastLearned.store (lt);
                 learnTarget.store (-1);
                 continue;
@@ -334,6 +338,15 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
             {
                 if (ccNum[i].load (std::memory_order_relaxed) != cc)
                     continue;
+
+                // pedale d'expression : course apprise toute seule (une pedale qui n'envoie que 2 a 116
+                // atteint quand meme 0 et 10), petites zones mortes aux butees
+                if (v < ccLo[i]) ccLo[i] = v;
+                if (v > ccHi[i]) ccHi[i] = v;
+                const int lo = ccLo[i] <= 12 ? ccLo[i] : 0;
+                const int hi = ccHi[i] >= 100 ? ccHi[i] : 127;
+                const float norm = juce::jlimit (0.0f, 1.0f, ((float) (v - lo) / (float) juce::jmax (1, hi - lo) - 0.015f) / 0.97f);
+                const float knobValue = norm * 10.0f;
 
                 switch (i)
                 {
@@ -383,7 +396,7 @@ void EchoflexAudioProcessor::handleMidi (juce::MidiBuffer& midi)
 //           +--> tete d'enregistrement (passe-bas) --> BANDE --> tete de lecture
 //                         ^                                   |        |
 //                         +-- SUSTAIN <-- usure de bande <-----+        v
-//                                     (passe-haut, passe-bas,     preampli EP101
+//                                     (passe-haut, passe-bas,     preampli
 //                                      saturation)                 (grave + presence)
 //                                                                       |
 //                                                     VOLUME (niveau d'echo) --> sortie
@@ -431,7 +444,9 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const bool  active  = pActive->load() > 0.5f;
     const bool  trails  = pTrails->load() > 0.5f;
     const bool  wetOnly = pWet->load()    > 0.5f;
-    const bool  stereo  = pStereo->load() > 0.5f && inChans > 1 && outChans > 1;
+    const int   chMode  = juce::roundToInt (pStereo->load());            // 0 mono, 1 stereo, 2 split (direct a gauche, echo a droite)
+    const bool  stereo  = chMode == 1 && inChans > 1 && outChans > 1;
+    const bool  split   = chMode == 2 && outChans > 1;
     const float ageT    = pAgeOn->load() > 0.5f ? pAge->load() / 10.0f : 0.0f;
 
     // SUSTAIN : 1re moitie douce (1 a 2 repetitions), 2e moitie quasi exponentielle
@@ -458,10 +473,20 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         }
     }
 
-    const float wowDepthMs   = 0.14f  + 2.1f  * a;
-    const float flDepthMs    = 0.011f + 0.10f * a;
-    const float driftDepthMs = 0.05f  + 0.85f * a;
+    // Variations de vitesse de la bande : l'ecart de temps d'une repetition depend de la longueur de bande
+    // entre les deux tetes (depth = e x |sin (pi f D)| / (pi f)). Profondeurs de reference reglees a 221 ms
+    // (DELAY a midi) : le son a midi ne change pas ; les repetitions courtes ondulent moins, les longues davantage.
     const double wowRate     = 0.55 + 0.25 * a;
+    const double delayS      = juce::jmax (0.004, (double) smDelaySamp / sr);
+    auto tapeSpan = [delayS] (double f)
+    {
+        const double ref = std::abs (std::sin (juce::MathConstants<double>::pi * f * 0.221));
+        const double now = std::abs (std::sin (juce::MathConstants<double>::pi * f * delayS));
+        return (float) juce::jlimit (0.15, 3.0, now / juce::jmax (0.05, ref));
+    };
+    const float wowDepthMs   = (0.14f  + 2.1f  * a) * tapeSpan (wowRate);
+    const float flDepthMs    = (0.011f + 0.10f * a) * tapeSpan (7.3);
+    const float driftDepthMs = (0.05f  + 0.85f * a) * tapeSpan (0.8);
     const float drive        = 1.05f + 1.7f * a;
     const float asym         = 0.10f * a;
     const float hissLevel    = 0.00008f + 0.0009f * a;
@@ -490,6 +515,7 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     };
 
     const int nCh = stereo ? 2 : 1;
+    const float loopOpen = (active || trails) ? 1.0f : 0.0f;    // true bypass : la bande se vide (aucune repetition fantome au retour)
     float levelAcc = 0.0f;
 
     for (int i = 0; i < numSamples; ++i)
@@ -500,6 +526,7 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         smActive    += ((active ? 1.0f : 0.0f) - smActive) * activeCoef;
         smInGate    += ((active ? 1.0f : 0.0f) - smInGate) * activeCoef;
         smDry       += ((wetOnly ? 0.0f : 1.0f) - smDry)  * activeCoef;
+        smLoop      += (loopOpen - smLoop) * activeCoef;
 
         // --- mecanique de bande ---------------------------------------------------
         wowPhase += wowRate / sr;           if (wowPhase >= 1.0) wowPhase -= 1.0;
@@ -540,11 +567,11 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             fb = tapeSat (fb);
             ch.fbState = fb;
 
-            const float rec = ch.recLP.process (x * smInGate + smFb * fb + hiss);
+            const float rec = ch.recLP.process (x * smInGate + smFb * smLoop * fb + hiss * smLoop);
             ch.line[(size_t) ch.write] = tapeSat (rec * 0.9f) / 0.9f;
             ch.write = (ch.write + 1) & ch.mask;
 
-            // preampli EP101 sur le signal d'echo uniquement
+            // preampli sur le signal d'echo uniquement
             float w = ch.prePeak.process (ch.preLow.process (ch.preHP.process (y)));
             w = std::tanh (1.2f * w) / 1.2f;
             wet[c] = ch.outLP.process (w) * smVol;
@@ -558,12 +585,23 @@ void EchoflexAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
         const float act = smActive;
         const float wetGate = trails ? 1.0f : act;
-        const float oL = dryInL * (1.0f - act) + dryInL * smDry * act + wet[0] * wetGate;
-        const float oR = dryInR * (1.0f - act) + dryInR * smDry * act + wet[1] * wetGate;
+        // le son direct n'est jamais traite (ni limite) ; seul l'echo passe par la protection de sortie
+        const float eL = safety (wet[0] * wetGate), eR = safety (wet[1] * wetGate);
+        float oL, oR;
+        if (split)       // direct a gauche, echo seul a droite (deux amplis / deux pistes) ; effet coupe : direct des deux cotes
+        {
+            oL = dryInL;
+            oR = dryInR * (1.0f - act) + eR;
+        }
+        else
+        {
+            oL = dryInL * (1.0f - act) + dryInL * smDry * act + eL;
+            oR = dryInR * (1.0f - act) + dryInR * smDry * act + eR;
+        }
 
-        outL[i] = safety (oL);
+        outL[i] = oL;
         if (outR != nullptr)
-            outR[i] = safety (oR);
+            outR[i] = oR;
     }
 
     for (int chn = 2; chn < outChans; ++chn)
@@ -600,6 +638,8 @@ void EchoflexAudioProcessor::applyFactoryPreset (int index)
     setParam ("ageOn",   (float) p.ageOn);
     setParam ("timeSrc", 0.0f);
     currentPreset = juce::jlimit (0, getNumFactoryPresets() - 1, index);
+    basePreset    = currentPreset.load();
+    ++presetSerial;                     // l'interface affiche le nom, sans ligne d'etat ni etoile
 }
 
 //==============================================================================
@@ -649,7 +689,11 @@ bool EchoflexAudioProcessor::saveUserPreset (int slot)
 
     const bool ok = root->writeTo (file);
     if (ok)
+    {
         currentPreset = 100 + slot;
+        basePreset    = 100 + slot;
+        ++presetSerial;
+    }
     return ok;
 }
 
@@ -676,6 +720,8 @@ bool EchoflexAudioProcessor::loadUserPreset (int slot)
             setParam ("syncDiv", (float) e->getIntAttribute    ("syncDiv", 2));
             setParam ("timeSrc", (float) e->getIntAttribute    ("timeSrc", 0));
             currentPreset = 100 + slot;
+            basePreset    = 100 + slot;
+            ++presetSerial;
             return true;
         }
     }
@@ -701,6 +747,7 @@ void EchoflexAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("currentPreset", currentPreset.load(), nullptr);
+    state.setProperty ("basePreset", basePreset.load(), nullptr);
     state.setProperty ("uiSize", uiSizeIdx.load(), nullptr);
     state.setProperty ("midiFsMomentary", midiFsMomentary.load(), nullptr);
     for (int i = 0; i < numLearn; ++i)                 // assignations MIDI Learn
@@ -717,6 +764,7 @@ void EchoflexAudioProcessor::setStateInformation (const void* data, int sizeInBy
         {
             auto state = juce::ValueTree::fromXml (*xml);
             currentPreset = (int) state.getProperty ("currentPreset", 0);
+            basePreset    = (int) state.getProperty ("basePreset", juce::jmax (0, currentPreset.load()));
             uiSizeIdx = juce::jlimit (-1, 2, (int) state.getProperty ("uiSize", -1));
             uiSizeIdx = -1;   // NINEHANDS_SIZE_SESSION : la fenetre rouvre a la taille par defaut du plugin (taille de l'instance gardee pendant la session seulement)
             midiFsMomentary = (bool) state.getProperty ("midiFsMomentary", false);

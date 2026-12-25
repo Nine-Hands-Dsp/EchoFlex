@@ -17,7 +17,7 @@ namespace layout
     const juce::Point<float> tapJack { 10.0f, 762.05f };   // ecrou de la prise TAP (bord gauche)
     const juce::Rectangle<float> tapRect { 0.0f, 728.05f, 64.0f, 68.0f };   // prise TAP + inscription
     const juce::Rectangle<float> syncRect { 450.04f, 156.89f, 116.88f, 42.00f };   // inscription DELAY + SYNC + LED verte
-    const juce::Rectangle<float> presetRect { 160.30f, 578.10f, 300.00f, 30.00f };   // barre de presets = ligne d'etat (meme place)
+    const juce::Rectangle<float> presetRect { 110.30f, 574.10f, 400.00f, 38.00f };   // barre de presets = ligne d'etat (meme place)
     // serigraphie vectorielle (Poppins Bold) : texte, hauteur de capitale, espacement (em), centre, rotation (degres)
     struct Txt { const char* s; float cap, track, x, y, rot; };
     const Txt texts[] = {

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
 
-project(ECHOFLEX VERSION 2.2.2 LANGUAGES C CXX)
+project(ECHOFLEX VERSION 2.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,9 +38,9 @@ juce_add_plugin(Echoflex
 
 # visuel integre au plugin (aucun fichier externe a l'execution)
 juce_add_binary_data(EchoflexData SOURCES
-    background.png knob_strip.png knob_blur1.png knob_blur2.png
+    background.png knob_strip.png
     led_on_red.png led_on_amber.png led_on_green.png glow_red.png glow_amber.png glow_green.png fs_refl.png
-    Poppins-Regular.ttf Poppins-Medium.ttf Poppins-Bold.ttf NineHandsLogo.svg)
+    Poppins-Regular.ttf Poppins-Medium.ttf Poppins-Bold.ttf NineHandsLogoWhite.svg)
 set_target_properties(EchoflexData PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_sources(Echoflex PRIVATE

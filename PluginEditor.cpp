@@ -9,7 +9,6 @@ namespace
     const float rotStart = MathConstants<float>::pi * 1.25f;   // meme course que la filmstrip (make_knob.py)
     const float rotEnd   = MathConstants<float>::pi * 2.75f;
     constexpr int   knobFrames = 128;
-    constexpr float knobTeeth  = 47.0f;                        // dents de la couronne
 
     const Colour amber  (0xffffa02a);
     const Colour pillBg (0xcd060608);                           // pilule : noir 80 %
@@ -26,7 +25,7 @@ namespace
 }
 
 //==============================================================================
-// POTARD (filmstrip + flou de mouvement)
+// POTARD (filmstrip nette : tout le potard tourne d'un bloc, sans flou)
 //==============================================================================
 EchoKnob::EchoKnob()
 {
@@ -46,25 +45,13 @@ bool EchoKnob::hitTest (int x, int y)
 
 void EchoKnob::paint (Graphics& g)
 {
-    drawnBlur = blur;
+    if (strip == nullptr || ! strip->isValid()) return;
     const float pos = (float) valueToProportionOfLength (getValue());
     const int frame = jlimit (0, knobFrames - 1, roundToInt (pos * (float) (knobFrames - 1)));
-    const auto b = getLocalBounds().toFloat();
-
-    auto drawFrame = [&] (const Image* img, float alpha)
-    {
-        if (img == nullptr || ! img->isValid() || alpha <= 0.003f) return;
-        const int fs = img->getWidth();
-        g.setOpacity (jmin (1.0f, alpha));
-        g.drawImage (*img, roundToInt (b.getX()), roundToInt (b.getY()), getWidth(), getHeight(), 0, frame * fs, fs, fs);
-    };
-
-    g.setImageResamplingQuality (Graphics::mediumResamplingQuality);
-    // net -> flou (fondu) -> totalement flou ; la bande nette reste dessous tant que le flou n'est pas complet
-    if (blur < 1.0f) drawFrame (strips[0], 1.0f);
-    drawFrame (strips[1], jmin (1.0f, blur));
-    if (blur > 1.0f) drawFrame (strips[2], (blur - 1.0f) / 0.6f);
+    const int fs = strip->getWidth();
     g.setOpacity (1.0f);
+    g.setImageResamplingQuality (Graphics::mediumResamplingQuality);
+    g.drawImage (*strip, 0, 0, getWidth(), getHeight(), 0, frame * fs, fs, fs);
 }
 
 //==============================================================================
@@ -174,9 +161,7 @@ EchoflexAudioProcessorEditor::EchoflexAudioProcessorEditor (EchoflexAudioProcess
       footswitch (*p.apvts.getParameter ("active"))
 {
     background = ImageCache::getFromMemory (BinaryData::background_png, BinaryData::background_pngSize);
-    strip[0] = ImageCache::getFromMemory (BinaryData::knob_strip_png, BinaryData::knob_strip_pngSize);
-    strip[1] = ImageCache::getFromMemory (BinaryData::knob_blur1_png, BinaryData::knob_blur1_pngSize);
-    strip[2] = ImageCache::getFromMemory (BinaryData::knob_blur2_png, BinaryData::knob_blur2_pngSize);
+    strip    = ImageCache::getFromMemory (BinaryData::knob_strip_png, BinaryData::knob_strip_pngSize);
     glow[0]  = ImageCache::getFromMemory (BinaryData::glow_red_png,   BinaryData::glow_red_pngSize);
     glow[1]  = ImageCache::getFromMemory (BinaryData::glow_amber_png, BinaryData::glow_amber_pngSize);
     glow[2]  = ImageCache::getFromMemory (BinaryData::glow_green_png, BinaryData::glow_green_pngSize);
@@ -187,7 +172,7 @@ EchoflexAudioProcessorEditor::EchoflexAudioProcessorEditor (EchoflexAudioProcess
     regFace  = Typeface::createSystemTypefaceFor (BinaryData::PoppinsRegular_ttf, BinaryData::PoppinsRegular_ttfSize);
     medFace  = Typeface::createSystemTypefaceFor (BinaryData::PoppinsMedium_ttf,  BinaryData::PoppinsMedium_ttfSize);
     boldFace = Typeface::createSystemTypefaceFor (BinaryData::PoppinsBold_ttf,    BinaryData::PoppinsBold_ttfSize);
-    if (auto xml = XmlDocument::parse (String::fromUTF8 (BinaryData::NineHandsLogo_svg, BinaryData::NineHandsLogo_svgSize)))
+    if (auto xml = XmlDocument::parse (String::fromUTF8 (BinaryData::NineHandsLogoWhite_svg, BinaryData::NineHandsLogoWhite_svgSize)))
         logo = Drawable::createFromSVG (*xml);
     buildPrint();
     menuLnf.f = { regFace, medFace, boldFace };
@@ -210,6 +195,9 @@ EchoflexAudioProcessorEditor::EchoflexAudioProcessorEditor (EchoflexAudioProcess
         s->addMouseListener (&rightClickFwd, false);
         addAndMakeVisible (*s);
     }
+    // double-clic : retour a midi (5), comme le reglage de depart de la pedale
+    sustain.setDoubleClickReturnValue (true, 5.0);
+    delay.setDoubleClickReturnValue (true, 5.0);
     aSustain = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "sustain", sustain);
     aDelay   = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "delay",   delay);
     attachVolumeKnob (proc.ageEdit.load());
@@ -258,6 +246,7 @@ EchoflexAudioProcessorEditor::EchoflexAudioProcessorEditor (EchoflexAudioProcess
     for (int i = 0; i < numValueIds; ++i) lastValues[i] = proc.apvts.getRawParameterValue (valueIds[i])->load();
     lastMidiCount = proc.midiCounter.load();
     lastTapCount  = proc.tapCounter.load();
+    lastPresetSerial = proc.presetSerial.load();
     ledLevel = proc.apvts.getRawParameterValue ("active")->load() > 0.5f ? 1.0f : 0.0f;
 
     // Taille par defaut = taille minimale (impossible de reduire en dessous), proportions bloquees
@@ -351,7 +340,8 @@ void EchoflexAudioProcessorEditor::stepPreset (int delta)
 {
     const int n = EchoflexAudioProcessor::getNumFactoryPresets();
     int cp = proc.currentPreset.load();
-    if (cp < 0 || cp >= n) cp = delta > 0 ? -1 : 0;
+    if (cp < 0) cp = proc.basePreset.load();               // preset modifie : on part de celui qui a ete charge
+    if (cp < 0 || cp >= n) cp = delta > 0 ? -1 : 0;        // preset utilisateur : on repart des presets d'usine
     proc.applyFactoryPreset ((cp + delta + n) % n);
 }
 
@@ -381,7 +371,8 @@ Rectangle<int> EchoflexAudioProcessorEditor::scaled (Rectangle<float> r) const
 float EchoflexAudioProcessorEditor::physicalScale() const
 {
     if (forcedScale > 0.0f) return forcedScale;
-    return jlimit (1.0f, 4.0f, (float) Component::getApproximateScaleFactorForComponent (this));
+    // sous Windows a 125 / 150 %, l'estimation peut renvoyer 1 : on garde l'echelle reellement relevee au dessin
+    return jlimit (1.0f, 4.0f, jmax ((float) Component::getApproximateScaleFactorForComponent (this), paintScale));
 }
 
 //==============================================================================
@@ -400,18 +391,24 @@ void EchoflexAudioProcessorEditor::rebuildCaches (float sc)
     bgScaled = (pw >= background.getWidth()) ? background : background.rescaled (pw, ph, Graphics::highResamplingQuality);
 
     const float s = unitScale();
+    // potards : filmstrip reduite une fois a la taille physique (par moitiés, sans crenelage), dessinee ensuite a 1:1
     const int kpx = roundToInt (layout::knobR * layout::knobHalf * 2.0f * s * sc);
+    stripS = Image();
+    if (strip.isValid() && kpx < strip.getWidth())
+    {
+        Image cur = strip;
+        while (cur.getWidth() / 2 >= kpx * 2)
+            cur = cur.rescaled (cur.getWidth() / 2, cur.getHeight() / 2, Graphics::highResamplingQuality);
+        stripS = cur.rescaled (kpx, kpx * knobFrames, Graphics::highResamplingQuality);
+    }
     for (int i = 0; i < 3; ++i)
     {
-        stripS[i] = (! strip[i].isValid() || kpx >= strip[i].getWidth()) ? Image()
-                                                                          : strip[i].rescaled (kpx, kpx * knobFrames, Graphics::highResamplingQuality);
         const int gpx = roundToInt (glowRect[i].getWidth() * s * sc);
         glowS[i] = (! glow[i].isValid() || gpx >= glow[i].getWidth()) ? Image()
                                                                       : glow[i].rescaled (gpx, gpx, Graphics::highResamplingQuality);
     }
     for (auto* k : { (EchoKnob*) &sustain, (EchoKnob*) &delay, (EchoKnob*) &volume })
-        for (int i = 0; i < 3; ++i)
-            k->strips[i] = stripS[i].isValid() ? &stripS[i] : &strip[i];
+        k->strip = stripS.isValid() ? &stripS : &strip;
     repaint();
 }
 
@@ -442,18 +439,18 @@ String EchoflexAudioProcessorEditor::buildStatusLine() const
     auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
     const int lt = proc.learnTarget.load();
     if (lt >= 0)
-        return "MIDI learn: move a control for " + String (EchoflexAudioProcessor::learnInfo (lt).name);
+        return String (CharPointer_UTF8 ("MIDI LEARN \xc2\xb7 ")) + String (EchoflexAudioProcessor::learnInfo (lt).name);
     if (Time::getMillisecondCounterHiRes() < learnMsgUntil)
         return learnMsg;
     if (proc.ageEdit.load())
-        return "AGE " + String (raw ("age"), 1) + "  -  push VOLUME to lock";
+        return "AGE " + String (raw ("age"), 1) + String (CharPointer_UTF8 ("  \xc2\xb7  Push VOLUME to lock"));
 
     const int src = roundToInt (raw ("timeSrc"));
     auto syncText = [&]
     {
         String s = "SYNC " + EchoflexAudioProcessor::syncNames()[roundToInt (raw ("syncDiv"))];
         const float bpm = proc.hostBpm.load();
-        s << (bpm > 1.0f ? "  -  " + String (bpm, 1) + " BPM" : String ("  -  no host tempo"));
+        s << (bpm > 1.0f ? String (CharPointer_UTF8 ("  \xc2\xb7  ")) + String (bpm, 1) + " BPM" : String (String (CharPointer_UTF8 ("  \xc2\xb7  No Host Tempo"))));
         return s;
     };
     switch (lastChanged)
@@ -462,13 +459,13 @@ String EchoflexAudioProcessorEditor::buildStatusLine() const
         case 1:  return "SUSTAIN " + String (raw ("sustain"), 1);
         case 2:  return "VOLUME " + String (raw ("volume"), 1);
         case 3:  return "AGE " + String (raw ("age"), 1);
-        case 4:  return raw ("ageOn") > 0.5f ? "AGE on  -  " + String (raw ("age"), 1) : String ("AGE off  -  clear tape");
-        case 5:  return raw ("active") > 0.5f ? String ("Echo on") : String ("Bypass");
+        case 4:  return raw ("ageOn") > 0.5f ? String (CharPointer_UTF8 ("AGE On  \xc2\xb7  ")) + String (raw ("age"), 1) : String (String (CharPointer_UTF8 ("AGE Off  \xc2\xb7  Fresh Tape")));
+        case 5:  return raw ("active") > 0.5f ? String ("Echo On") : String ("Bypass");
         case 6:
         case 7:
         case 8:  return src == 2 ? syncText()
                       : src == 1 ? "TAP " + String (roundToInt (raw ("tapMs"))) + " ms"
-                                 : "DELAY knob  -  " + String (roundToInt (proc.delayMsDisplay.load())) + " ms";
+                                 : String (CharPointer_UTF8 ("DELAY Knob  \xc2\xb7  ")) + String (roundToInt (proc.delayMsDisplay.load())) + " ms";
         default: return {};
     }
 }
@@ -476,11 +473,13 @@ String EchoflexAudioProcessorEditor::buildStatusLine() const
 String EchoflexAudioProcessorEditor::buildPresetLine() const
 {
     const int cp = proc.currentPreset.load();
+    const int bp = cp >= 0 ? cp : proc.basePreset.load();   // preset modifie : son nom suivi d'une etoile
     String s;
-    if (cp >= 0 && cp < EchoflexAudioProcessor::getNumFactoryPresets())
-        s << "P" << (cp + 1) << "  " << EchoflexAudioProcessor::getFactoryPreset (cp).name;
-    else if (cp > 100) s << "User " << (cp - 100);
-    else               s << "Edited";
+    if (bp >= 0 && bp < EchoflexAudioProcessor::getNumFactoryPresets())
+        s << "P" << (bp + 1) << "  " << EchoflexAudioProcessor::getFactoryPreset (bp).name;
+    else if (bp > 100) s << "User " << (bp - 100);
+    else               s << "Preset";
+    if (cp < 0) s << " *";
     return s;
 }
 
@@ -549,30 +548,25 @@ void EchoflexAudioProcessorEditor::timerCallback()
     if (volumeOnAge != proc.ageEdit.load() && ! volume.isMouseButtonDown())
         attachVolumeKnob (proc.ageEdit.load());
 
-    // --- Flou de mouvement des potards : niveau = vitesse de rotation (en crans par image a 60 i/s) ;
-    //     monte immediatement, redescend en douceur (x 0,6 par image)
-    for (auto* k : { (EchoKnob*) &sustain, (EchoKnob*) &delay, (EchoKnob*) &volume })
-    {
-        const float pos = (float) k->valueToProportionOfLength (k->getValue());
-        if (k->lastPos < 0.0f) k->lastPos = pos;
-        const float degPerSec = std::abs (pos - k->lastPos) * 270.0f / (float) dt;
-        k->lastPos = pos;
-        const float teethPerFrame = degPerSec / 60.0f / (360.0f / knobTeeth);
-        const float target = jlimit (0.0f, 1.6f, (teethPerFrame - 0.15f) / 0.6f);
-        k->blur = target >= k->blur ? target : k->blur * (float) std::pow (0.6, dt * 60.0);
-        if (k->blur < 0.01f) k->blur = 0.0f;
-        if (std::abs (k->blur - k->drawnBlur) > 0.01f)
-            k->repaint();
-    }
-
     // --- Ligne d'etat : le dernier reglage qui bouge (un seul a la fois ; un preset ne l'affiche pas)
     {
         int changed = -1, numChanged = 0;
+        const int serial = proc.presetSerial.load();
+        const bool presetLoaded = serial != lastPresetSerial;
+        lastPresetSerial = serial;
         for (int i = 0; i < numValueIds; ++i)
         {
             const float v = proc.apvts.getRawParameterValue (valueIds[i])->load();
             if (std::abs (v - lastValues[i]) > 1.0e-4f) { lastValues[i] = v; changed = i; ++numChanged; }
         }
+        if (presetLoaded)
+        {
+            // changement de preset : le nom tout de suite, ni ligne d'etat ni etoile
+            numChanged = 0;
+            statusUntil = 0.0; statusAlpha = 0.0f; presetAlpha = 1.0f;
+        }
+        else if (numChanged > 0 && changed != 5 && proc.currentPreset.load() >= 0)
+            proc.currentPreset = -1;                                          // reglage modifie (automation comprise) : etoile
         if (numChanged == 1 || (numChanged == 2 && changed == 7)) { lastChanged = changed; showStatus(); }   // SYNC : division + potard
         if (sustain.isMouseButtonDown()) { lastChanged = 1; showStatus(); }
         if (delay.isMouseButtonDown())   { lastChanged = 0; showStatus(); }
@@ -598,10 +592,17 @@ void EchoflexAudioProcessorEditor::timerCallback()
     if (tc != lastTapCount) { lastTapCount = tc; tapFlash = 1.0f; lastChanged = 8; showStatus(); }
     tapFlash = jmax (0.0f, tapFlash - (float) dt * 5.0f);
 
-    const float target = now < statusUntil ? 1.0f : 0.0f;
-    statusAlpha += (target - statusAlpha) * (target > statusAlpha ? 0.45f : 0.12f);
-    if (statusAlpha < 0.005f) statusAlpha = 0.0f;
-    if (statusAlpha > 0.995f) statusAlpha = 1.0f;
+    // ligne d'etat : remplace le nom tout de suite (jamais les deux textes a la fois), s'efface 2,5 s apres
+    // le dernier reglage (~0,3 s), puis le nom du preset revient (~0,12 s). Fondus bornes sur leur cible.
+    if (now < statusUntil)
+    {
+        statusAlpha = 1.0f;
+        presetAlpha = 0.0f;
+    }
+    else if (statusAlpha > 0.0f)
+        statusAlpha = jmax (0.0f, statusAlpha - (float) dt / 0.30f);
+    else
+        presetAlpha = jmin (1.0f, presetAlpha + (float) dt / 0.12f);
 
     // --- LED AGE (ambre) : allumee si AGE actif, clignote pendant le reglage, se remplit pendant l'appui long
     blinkPhase += dt;
@@ -671,9 +672,10 @@ void EchoflexAudioProcessorEditor::timerCallback()
     const auto st = buildStatusLine(), pl = buildPresetLine();
     const bool textChanged = st != lastStatus || pl != lastPreset;
     lastStatus = st; lastPreset = pl;
-    if (std::abs (statusAlpha - drawnStatus) > 0.003f || textChanged || hoverZone != drawnHover || midiFlash > 0)
+    if (std::abs (statusAlpha - drawnStatus) > 0.003f || std::abs (presetAlpha - drawnPresetA) > 0.003f
+        || textChanged || hoverZone != drawnHover || midiFlash > 0)
     {
-        drawnStatus = statusAlpha; drawnHover = hoverZone;
+        drawnStatus = statusAlpha; drawnPresetA = presetAlpha; drawnHover = hoverZone;
         askRepaint (scaled (layout::presetRect.expanded (3.0f)));
     }
 }
@@ -707,39 +709,41 @@ void EchoflexAudioProcessorEditor::drawTapFlash (Graphics& g)
 
 void EchoflexAudioProcessorEditor::drawPresetBar (Graphics& g)
 {
+    // pastille de reference NINE HANDS | DSP : 400 x 38 unites, coins en demi-cercle, Poppins Medium 23,
+    // zones des fleches de 34 unites, triangles de 5,5 unites ; la ligne d'etat prend la meme place
+    Graphics::ScopedSaveState save (g);
     const auto r = layout::presetRect;
     const float rad = r.getHeight() * 0.5f;
-    const float sa = statusAlpha, pa = 1.0f - statusAlpha;     // fondu enchaine presets <-> ligne d'etat
     const bool ageEdit = proc.ageEdit.load();
 
     g.setColour (pillBg);
     g.fillRoundedRectangle (r, rad);
-    const Colour line = (ageEdit && sa > 0.0f) ? amber.withAlpha (0.75f) : pillLine.withAlpha (hoverZone != 0 ? 0.80f : 0.47f);
+    const Colour line = (ageEdit && statusAlpha > 0.0f) ? amber.withAlpha (0.75f)
+                                                         : pillLine.withAlpha (hoverZone != 0 && statusAlpha <= 0.0f ? 0.80f : 0.47f);
     g.setColour (line);
     g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.0f);
 
-    const Font f (FontOptions (medFace).withPointHeight (13.0f));
-    g.setFont (f);
-    const float aw = 30.0f;
-    if (pa > 0.003f)
+    g.setFont (Font (FontOptions (medFace).withPointHeight (23.0f)));
+    if (statusAlpha > 0.003f)               // ligne d'etat seule
     {
+        g.setColour ((ageEdit ? Colour (0xffffd9a0) : Colour (232, 232, 236)).withAlpha (statusAlpha));
+        g.drawFittedText (lastStatus, r.reduced (rad, 0.0f).toNearestInt(), Justification::centred, 1, 0.6f);
+    }
+    else if (presetAlpha > 0.003f)          // barre de presets seule
+    {
+        const float pa = presetAlpha, aw = 34.0f, t = 5.5f;
         auto arrow = [&] (float ax, bool left, bool hot)
         {
             Path p; const float cy = r.getCentreY();
-            if (left) p.addTriangle (ax + 5.0f, cy - 6.0f, ax + 5.0f, cy + 6.0f, ax - 5.0f, cy);
-            else      p.addTriangle (ax - 5.0f, cy - 6.0f, ax - 5.0f, cy + 6.0f, ax + 5.0f, cy);
-            g.setColour (Colour (200, 200, 205).withAlpha ((hot ? 1.0f : 0.78f) * pa));
+            if (left) p.addTriangle (ax + t * 0.8f, cy - t, ax + t * 0.8f, cy + t, ax - t * 0.8f, cy);
+            else      p.addTriangle (ax - t * 0.8f, cy - t, ax - t * 0.8f, cy + t, ax + t * 0.8f, cy);
+            g.setColour ((hot ? Colours::white : Colours::white.withAlpha (0.60f)).withMultipliedAlpha (pa));
             g.fillPath (p);
         };
-        arrow (r.getX() + 14.0f, true, hoverZone == 1);
-        arrow (r.getRight() - 14.0f, false, hoverZone == 3);
+        arrow (r.getX() + aw * 0.5f, true, hoverZone == 1);
+        arrow (r.getRight() - aw * 0.5f, false, hoverZone == 3);
         g.setColour ((midiFlash > 0 ? Colour (0xffff8a70) : Colour (232, 232, 236)).withAlpha ((hoverZone == 2 ? 1.0f : 0.92f) * pa));
-        g.drawFittedText (lastPreset, r.reduced (aw, 0.0f).toNearestInt(), Justification::centred, 1, 0.75f);
-    }
-    if (sa > 0.003f)
-    {
-        g.setColour ((ageEdit ? Colour (0xffffd9a0) : Colour (232, 232, 236)).withAlpha (sa));
-        g.drawFittedText (lastStatus, r.reduced (14.0f, 0.0f).toNearestInt(), Justification::centred, 1, 0.7f);
+        g.drawFittedText (lastPreset, r.reduced (aw, 0.0f).toNearestInt(), Justification::centred, 1, 0.6f);
     }
 }
 
@@ -816,6 +820,7 @@ void EchoflexAudioProcessorEditor::paint (Graphics& g)
 {
     lastPaintMs = Time::getMillisecondCounterHiRes();
     repaintAskedMs = 0.0;
+    paintScale = jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());   // lu ici, applique par le timer
     g.fillAll (Colour (0xff111112));          // autour des jacks : le fond de l'image est transparent
     // anti-gel : aucun rescale ici, on dessine le cache existant (ou l'original en attendant le timer)
     const Image& bg = bgScaled.isValid() ? bgScaled : background;
@@ -835,8 +840,8 @@ static int presetZoneAt (Point<float> p)
 {
     const auto r = layout::presetRect;
     if (! r.contains (p)) return 0;
-    if (p.x < r.getX() + 30.0f) return 1;
-    if (p.x > r.getRight() - 30.0f) return 3;
+    if (p.x < r.getX() + 34.0f) return 1;
+    if (p.x > r.getRight() - 34.0f) return 3;
     return 2;
 }
 
@@ -851,7 +856,16 @@ void EchoflexAudioProcessorEditor::mouseExit (const MouseEvent&) { hoverZone = 0
 void EchoflexAudioProcessorEditor::mouseDown (const MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu(); return; }
-    switch (presetZoneAt (e.position / unitScale()))
+    const int zone = presetZoneAt (e.position / unitScale());
+    if (zone != 0 && (statusAlpha > 0.0f || presetAlpha < 1.0f))
+    {
+        // un clic pendant la ligne d'etat fait revenir la barre de presets
+        statusUntil = 0.0; statusAlpha = 0.0f; presetAlpha = 1.0f;
+        lastPreset = buildPresetLine();
+        askRepaint (scaled (layout::presetRect.expanded (3.0f)));
+        return;
+    }
+    switch (zone)
     {
         case 1: stepPreset (-1); break;
         case 2: showPresetMenu(); break;
@@ -866,7 +880,7 @@ void EchoflexAudioProcessorEditor::mouseDown (const MouseEvent& e)
 void EchoflexAudioProcessorEditor::showPresetMenu()
 {
     PopupMenu m;
-    m.addSectionHeader ("Factory presets");
+    m.addSectionHeader ("Factory Presets");
     for (int i = 0; i < EchoflexAudioProcessor::getNumFactoryPresets(); ++i)
         m.addItem (100 + i, String (i + 1) + ". " + EchoflexAudioProcessor::getFactoryPreset (i).name, true, proc.currentPreset.load() == i);
     m.addSeparator();
@@ -877,8 +891,8 @@ void EchoflexAudioProcessorEditor::showPresetMenu()
         load.addItem (200 + slot, "User " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
         save.addItem (300 + slot, "User " + String (slot) + (exists ? "  (overwrite)" : ""));
     }
-    m.addSubMenu ("Load user preset", load);
-    m.addSubMenu ("Save user preset", save);
+    m.addSubMenu ("Load User Preset", load);
+    m.addSubMenu ("Save User Preset", save);
 
     m.setLookAndFeel (&menuLnf);
     m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (scaled (layout::presetRect))),
@@ -897,10 +911,10 @@ void EchoflexAudioProcessorEditor::showSyncMenu()
     auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
     const int src = roundToInt (raw ("timeSrc"));
     PopupMenu m;
-    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoSettings, Colour (0xff36e05a), "Sync", "Delay locked to the DAW tempo");
+    NineHandsMenu::addHeader (m, menuLnf.f, NineHandsMenu::icoSettings, Colour (0xff36e05a), "Sync", "Delay locked to the host tempo");
     addLearnItems (m, { EchoflexAudioProcessor::lSync });
-    m.addSectionHeader ("Sync delay to DAW tempo");
-    m.addItem (1, "Sync on", true, src == 2);
+    m.addSectionHeader ("Sync To Host Tempo");
+    m.addItem (1, "Sync On", true, src == 2);
     m.addSeparator();
     const auto names = EchoflexAudioProcessor::syncNames();
     for (int i = 0; i < names.size(); ++i)
@@ -940,7 +954,7 @@ bool EchoflexAudioProcessorEditor::handleLearnResult (int r)
     {
         proc.learnTarget.store (-1);
         proc.clearMidiMap();
-        learnMsg = "MIDI: all assignments cleared";
+        learnMsg = String (CharPointer_UTF8 ("MIDI \xc2\xb7 All Assignments Cleared"));
         learnMsgUntil = Time::getMillisecondCounterHiRes() + 2000.0;
     }
     else if (r >= 1200 && r < 1200 + P::numLearn)
@@ -966,7 +980,7 @@ void EchoflexAudioProcessorEditor::addLearnItems (PopupMenu& m, const Array<int>
         m.addItem (1200 + i, "Clear MIDI: " + name, cc >= 0);
     }
     if (proc.learnTarget.load() >= 0)
-        m.addItem (1100, "Cancel MIDI learn");
+        m.addItem (1100, "Cancel MIDI Learn");
     m.addSeparator();
 }
 
@@ -981,7 +995,7 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     using namespace NineHandsMenu;
     using P = EchoflexAudioProcessor;
     auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
-    auto ccText = [this] (int i) { const int cc = proc.ccNum[i].load(); return cc >= 0 ? "CC " + String (cc) : String ("not assigned"); };
+    auto ccText = [this] (int i) { const int cc = proc.ccNum[i].load(); return cc >= 0 ? "CC " + String (cc) : String ("Not Assigned"); };
     const int lt = proc.learnTarget.load();
     const Colour accent (0xffff4a36);
     PopupMenu menu;
@@ -994,7 +1008,7 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
                    accent, name, "MIDI: " + ccText (learnIdx));
         menu.addItem (1000 + learnIdx, "MIDI Learn: " + name, true, lt == learnIdx);
         menu.addItem (1200 + learnIdx, "Clear MIDI: " + name, proc.ccNum[learnIdx].load() >= 0);
-        menu.addItem (1100, "Cancel MIDI learn", lt >= 0);
+        menu.addItem (1100, "Cancel MIDI Learn", lt >= 0);
         return menu;
     }
 
@@ -1002,7 +1016,7 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     PopupMenu factory;
     for (int i = 0; i < P::getNumFactoryPresets(); ++i)
         NineHandsMenu::addItem (factory, 100 + i, String (i + 1) + ". " + P::getFactoryPreset (i).name, NineHandsMenu::icoDot, true, proc.currentPreset.load() == i);
-    menu.addSubMenu ("Factory presets", factory);
+    menu.addSubMenu ("Factory Presets", factory);
     PopupMenu load, save;
     for (int slot = 1; slot <= 9; ++slot)
     {
@@ -1010,32 +1024,34 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
         load.addItem (200 + slot, "User " + String (slot) + (exists ? "" : "  (empty)"), exists, proc.currentPreset.load() == 100 + slot);
         save.addItem (300 + slot, "User " + String (slot) + (exists ? "  (overwrite)" : ""));
     }
-    menu.addSubMenu ("Load user preset", load);
-    menu.addSubMenu ("Save user preset", save);
+    menu.addSubMenu ("Load User Preset", load);
+    menu.addSubMenu ("Save User Preset", save);
     menu.addSeparator();
 
     const int src = roundToInt (raw ("timeSrc"));
     PopupMenu settings;
-    settings.addSectionHeader ("Delay time");
-    settings.addItem (60, "Delay knob (65 - 750 ms)", true, src == 0);
-    settings.addItem (61, "Tap tempo (" + String (roundToInt (raw ("tapMs"))) + " ms)", true, src == 1);
+    settings.addSectionHeader ("Delay Time");
+    settings.addItem (60, "Delay Knob (65 - 750 ms)", true, src == 0);
+    settings.addItem (61, "Tap Tempo (" + String (roundToInt (raw ("tapMs"))) + " ms)", true, src == 1);
     PopupMenu sync;
     const auto names = P::syncNames();
     for (int i = 0; i < names.size(); ++i)
         sync.addItem (70 + i, names[i], true, src == 2 && roundToInt (raw ("syncDiv")) == i);
-    settings.addSubMenu ("Sync tempo to host (Delay/Sync)", sync, true, nullptr, src == 2);
+    settings.addSubMenu ("Sync To Host Tempo (Delay / Sync)", sync, true, nullptr, src == 2);
     settings.addSeparator();
-    settings.addSectionHeader ("Bypass mode");
-    settings.addItem (40, "True relay bypass",       true, raw ("bypassMode") < 0.5f);
-    settings.addItem (41, "Trails bypass",           true, raw ("bypassMode") > 0.5f);
+    settings.addSectionHeader ("Bypass Mode");
+    settings.addItem (40, "True Relay Bypass",       true, raw ("bypassMode") < 0.5f);
+    settings.addItem (41, "Trails Bypass",           true, raw ("bypassMode") > 0.5f);
     settings.addSeparator();
     settings.addSectionHeader ("Mode");
-    settings.addItem (42, "Dry + echo",              true, raw ("mix") < 0.5f);
-    settings.addItem (43, "100% wet (kill dry)",     true, raw ("mix") > 0.5f);
+    settings.addItem (42, "Dry + Echo",              true, raw ("mix") < 0.5f);
+    settings.addItem (43, "100% Wet (Kill Dry)",     true, raw ("mix") > 0.5f);
     settings.addSeparator();
-    settings.addSectionHeader ("Output type");
-    settings.addItem (44, "Mono",    true, raw ("channels") < 0.5f);
-    settings.addItem (45, "Stereo",                  true, raw ("channels") > 0.5f);
+    settings.addSectionHeader ("Output Type");
+    const int chMode = roundToInt (raw ("channels"));
+    settings.addItem (44, "Mono",                    true, chMode == 0);
+    settings.addItem (45, "Stereo",                  true, chMode == 1);
+    settings.addItem (46, "Split (Dry L / Wet R)",   true, chMode == 2);
     menu.addSubMenu ("Settings", settings);
     menu.addSeparator();
 
@@ -1044,15 +1060,15 @@ PopupMenu EchoflexAudioProcessorEditor::buildContextMenu (int learnIdx)
     for (int i : { 0, 1, 2, 3, 4, 5, 8, 7, 6 })
         NineHandsMenu::addItem (midi, 1000 + i, "Learn: " + String (P::learnInfo (i).name) + " (" + ccText (i) + ")", (i == 6 || i == 7) ? NineHandsMenu::icoSwitch : NineHandsMenu::icoMidi, true, lt == i);
     midi.addSeparator();
-    midi.addItem (1100, "Cancel MIDI learn", lt >= 0);
-    midi.addItem (1101, "Clear all MIDI assignments");
+    midi.addItem (1100, "Cancel MIDI Learn", lt >= 0);
+    midi.addItem (1101, "Clear All MIDI Assignments");
     menu.addSubMenu ("MIDI", midi);
     menu.addSeparator();
 
     const char* sizeNames[numSizes] = { "60 %", "75 %", "100 %" };
     const int heights[numSizes] = { sizeHeight (0), sizeHeight (1), sizeHeight (2) };
-    menu.addSubMenu ("Plugin size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, sizeNames, heights, getHeight()));
-    menu.addSubMenu ("Glow intensity", NineHandsWindow::glowMenu (glowPc));
+    menu.addSubMenu ("Plugin Size", NineHandsWindow::sizeMenu (JucePlugin_Name, numSizes, sizeNames, heights, getHeight()));
+    menu.addSubMenu ("Glow Intensity", NineHandsWindow::glowMenu (glowPc));
     return menu;
 }
 
@@ -1080,7 +1096,7 @@ void EchoflexAudioProcessorEditor::showContextMenu (Array<int> learnItems)
             else if (r == NineHandsWindow::idMomentary) ed.proc.midiFsMomentary = true;
             else if (r == 40 || r == 41) ed.setParamValue ("bypassMode", r == 41 ? 1.0f : 0.0f);
             else if (r == 42 || r == 43) ed.setParamValue ("mix",        r == 43 ? 1.0f : 0.0f);
-            else if (r == 44 || r == 45) ed.setParamValue ("channels",   r == 45 ? 1.0f : 0.0f);
+            else if (r >= 44 && r <= 46) ed.setParamValue ("channels",   (float) (r - 44));
             else if (r == 60) ed.setParamValue ("timeSrc", 0.0f);
             else if (r == 61) ed.setParamValue ("timeSrc", 1.0f);
             else if (r >= 70 && r < 80)

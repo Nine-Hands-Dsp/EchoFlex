@@ -169,6 +169,8 @@ public:
     int prevFootValue = 0;
     std::atomic<int> uiSizeIdx { -1 };   // taille de fenetre choisie au menu pour ce projet (-1 = taille par defaut)
     std::atomic<int>   currentPreset   { 0 };    // >=0 usine, 100+n utilisateur, -1 = modifie
+    std::atomic<int>   basePreset      { 0 };    // dernier preset charge (nom affiche avec * une fois modifie)
+    std::atomic<int>   presetSerial    { 0 };    // +1 a chaque chargement de preset
     std::atomic<int>   lastMidiCC      { -1 };
     std::atomic<int>   lastMidiValue   { 0 };
     std::atomic<int>   lastMidiProgram { -1 };
@@ -205,6 +207,7 @@ public:
     struct LearnInfo { const char* key; const char* name; int legacyCC; int kind; };
     static const LearnInfo& learnInfo (int index);
     std::atomic<int> ccNum[numLearn];                // numero de CC assigne (-1 = non assigne)
+    int ccLo[numLearn], ccHi[numLearn];               // course reellement envoyee par la pedale (thread audio)
     std::atomic<int> learnTarget { -1 };             // commande en attente d'un CC (-1 = aucun learn)
     std::atomic<int> lastLearned { -1 };             // pour l'affichage (lu et remis a -1 par l'interface)
     void clearMidiMap();                             // efface toutes les assignations (-1)
@@ -244,7 +247,7 @@ private:
 
     // etats lisses
     float smDelaySamp = 0.0f, smFb = 0.0f, smVol = 0.0f, smAge = 0.0f;
-    float smActive = 1.0f, smDry = 1.0f, smInGate = 1.0f;
+    float smActive = 1.0f, smDry = 1.0f, smInGate = 1.0f, smLoop = 1.0f;
     float tapeCoef = 0.0f, ctrlCoef = 0.0f, activeCoef = 0.0f;
 
     // mecanique de bande
